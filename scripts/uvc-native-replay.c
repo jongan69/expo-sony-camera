@@ -128,6 +128,15 @@ int main(int argc,char **argv) {
     reset(size+32);start_frame(jpeg,1,UVC_STREAM_EOH);
     continuation(jpeg,1,size,16384);
     positive("SOI split over transfers preserves exact frame",exact(jpeg,size));
+    reset(size+32);
+    uint8_t partial[16384]={0}; partial[sizeof partial-1]=0xff;
+    _uvc_process_payload(&stream,partial,sizeof partial);
+    continuation(jpeg,1,size,16384);
+    positive("SOI at real 16KiB transfer boundary preserves exact frame",exact(jpeg,size));
+    reset(size+32);
+    partial[sizeof partial-1]=0; partial[63]=0xff;
+    _uvc_process_payload(&stream,partial,sizeof partial);
+    positive("false SOI at search limit is not retained",stream.got_bytes==0);
     reset(size+32); start_frame(jpeg,1,UVC_STREAM_EOH);
     uint8_t bad[]={0x11,0x22}; _uvc_process_payload(&stream,bad,sizeof bad);
     start_frame(jpeg,size,UVC_STREAM_EOH);

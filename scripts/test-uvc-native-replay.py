@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "third_party/UVCAndroid/libuvccamera/src/main/jni/libuvc/src/stream.c"
-EXPECTED_SOURCE_SHA = "70b9a4bfb9c98adf04f76d57b951e96e9edb57510326a8fc7bb2a81b97cb7412"
+EXPECTED_SOURCE_SHA = "6c96fe17f8edf825f1fb72dffe976955e4a049c90d60ca9eaf6cb1521b6d469c"
 
 
 def main():

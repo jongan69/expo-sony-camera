@@ -926,7 +926,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
         if (soi + 1 >= limit) {
             /* Only retain a possible marker at the actual transfer boundary,
              * not the arbitrary end of the bounded SOI search window. */
-            if (payload_len == limit && payload[limit - 1] == 0xff &&
+            if (payload[payload_len - 1] == 0xff &&
                 strmh->cur_ctrl.dwMaxVideoFrameSize >= 2) {
                 strmh->outbuf[0] = 0xff;
                 strmh->got_bytes = 1;
