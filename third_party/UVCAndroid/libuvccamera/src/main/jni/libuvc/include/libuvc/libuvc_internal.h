@@ -309,6 +309,7 @@ struct uvc_stream_handle {
     /* listeners may only access hold*, and only when holding a
      * lock on cb_mutex (probably signaled with cb_cond) */
     uint8_t fid;
+    uint8_t sony_bulk_mjpeg_fragments, mjpeg_standard_fid_valid, mjpeg_standard_drop;
     uint32_t seq, hold_seq;
     uint32_t pts, hold_pts;
     uint32_t last_scr, hold_last_scr;
