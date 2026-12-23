@@ -876,6 +876,105 @@ void _uvc_swap_buffers(uvc_stream_handle_t *strmh) {
  * transfer (bulk mode)
  * @param payload_len Length of the payload transfer
  */
+/* The observed Sony USB2 bulk quirk is an explicit source/link mode.
+ * Other MJPEG inputs use actual UVC payload boundaries, not entropy guesses. */
+static int _uvc_use_sony_bulk_mjpeg_fragments(uint16_t vendor, int isochronous,
+                                              int frame_format, unsigned width,
+                                              unsigned height, int high_speed) {
+    return vendor == 0x054c && !isochronous && frame_format == UVC_FRAME_FORMAT_MJPEG &&
+           width == 1280 && height == 720 && high_speed;
+}
+
+static void _uvc_discard_standard_mjpeg(uvc_stream_handle_t *strmh) {
+    strmh->got_bytes = strmh->meta_got_bytes = 0;
+    strmh->mjpeg_standard_drop = 1;
+}
+
+static void _uvc_standard_mjpeg_transfer_lost(uvc_stream_handle_t *strmh) {
+    if (strmh->frame_format == UVC_FRAME_FORMAT_MJPEG &&
+        !strmh->sony_bulk_mjpeg_fragments && strmh->mjpeg_standard_fid_valid)
+        _uvc_discard_standard_mjpeg(strmh);
+}
+
+static uint32_t _uvc_mjpeg_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Each standard callback is one negotiated bulk payload or one iso packet.
+ * A JPEG sample can contain multiple payload transfers. */
+static void _uvc_process_standard_mjpeg_payload(uvc_stream_handle_t *strmh,
+                                                 const uint8_t *payload,
+                                                 size_t payload_len) {
+    size_t offset = 2, header_len, data_len, meta_len;
+    uint8_t flags, fid;
+    if (!payload || !payload_len || !strmh->outbuf)
+        return;
+    if (payload_len < 2 || payload[0] < 2 || payload[0] > payload_len ||
+        !(payload[1] & UVC_STREAM_EOH)) {
+        if (strmh->mjpeg_standard_fid_valid)
+            _uvc_discard_standard_mjpeg(strmh);
+        return;
+    }
+    header_len = payload[0];
+    flags = payload[1];
+    fid = flags & UVC_STREAM_FID;
+    if (!strmh->mjpeg_standard_fid_valid || strmh->fid != fid) {
+        strmh->got_bytes = strmh->meta_got_bytes = 0;
+        strmh->pts = strmh->last_scr = 0;
+        strmh->fid = fid;
+        strmh->mjpeg_standard_fid_valid = 1;
+        strmh->mjpeg_standard_drop = 0;
+    }
+    if (strmh->mjpeg_standard_drop)
+        return;
+    if ((flags & UVC_STREAM_ERR) ||
+        ((flags & UVC_STREAM_PTS) && header_len < offset + 4)) {
+        _uvc_discard_standard_mjpeg(strmh);
+        return;
+    }
+    if (flags & UVC_STREAM_PTS) {
+        strmh->pts = _uvc_mjpeg_le32(payload + offset);
+        offset += 4;
+    }
+    if (flags & UVC_STREAM_SCR) {
+        if (header_len < offset + 6) {
+            _uvc_discard_standard_mjpeg(strmh);
+            return;
+        }
+        strmh->last_scr = _uvc_mjpeg_le32(payload + offset);
+        offset += 6;
+    }
+    meta_len = header_len - offset;
+    if (strmh->meta_outbuf && strmh->meta_got_bytes < LIBUVC_XFER_META_BUF_SIZE) {
+        size_t remaining = LIBUVC_XFER_META_BUF_SIZE - strmh->meta_got_bytes;
+        if (meta_len > remaining) meta_len = remaining;
+        memcpy(strmh->meta_outbuf + strmh->meta_got_bytes, payload + offset, meta_len);
+        strmh->meta_got_bytes += meta_len;
+    }
+    data_len = payload_len - header_len;
+    if (strmh->got_bytes > strmh->cur_ctrl.dwMaxVideoFrameSize ||
+        data_len > strmh->cur_ctrl.dwMaxVideoFrameSize - strmh->got_bytes) {
+        _uvc_discard_standard_mjpeg(strmh);
+        return;
+    }
+    memcpy(strmh->outbuf + strmh->got_bytes, payload + header_len, data_len);
+    strmh->got_bytes += data_len;
+    if (strmh->got_bytes >= 2 &&
+        (strmh->outbuf[0] != 0xff || strmh->outbuf[1] != 0xd8)) {
+        _uvc_discard_standard_mjpeg(strmh);
+        return;
+    }
+    if (flags & UVC_STREAM_EOF) {
+        /* Only exact SOI..EOI image at EOF. Never fabricate incomplete frames. */
+        if (strmh->got_bytes >= 4 &&
+            strmh->outbuf[strmh->got_bytes - 2] == 0xff &&
+            strmh->outbuf[strmh->got_bytes - 1] == 0xd9)
+            _uvc_swap_buffers(strmh);
+        _uvc_discard_standard_mjpeg(strmh);
+    }
+}
+
 void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t payload_len) {
     size_t header_len;
     uint8_t header_info;
@@ -890,6 +989,12 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
     /* ignore empty payload transfers */
     if (UNLIKELY(!payload || !payload_len || !strmh->outbuf))
         return;
+
+    if (strmh->frame_format == UVC_FRAME_FORMAT_MJPEG &&
+        !strmh->sony_bulk_mjpeg_fragments) {
+        _uvc_process_standard_mjpeg_payload(strmh, payload, payload_len);
+        return;
+    }
 
     /* Certain iSight cameras have strange behavior: They send header
      * information in a packet with no image data, and then the following
@@ -1084,6 +1189,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
 
                     if (pkt->status != 0) {
                         UVC_DEBUG("bad packet (isochronous transfer); status: %d", pkt->status);
+                        _uvc_standard_mjpeg_transfer_lost(strmh);
                         continue;
                     }
 
@@ -1099,6 +1205,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
         case LIBUSB_TRANSFER_NO_DEVICE: {
             int i;
             UVC_DEBUG("not retrying transfer, status = %d", transfer->status);
+            _uvc_standard_mjpeg_transfer_lost(strmh);
             pthread_mutex_lock(&strmh->cb_mutex);
 
             /* Mark transfer as deleted. */
@@ -1126,6 +1233,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
         case LIBUSB_TRANSFER_STALL:
         case LIBUSB_TRANSFER_OVERFLOW:
             UVC_DEBUG("retrying transfer, status = %d", transfer->status);
+            _uvc_standard_mjpeg_transfer_lost(strmh);
             break;
     }
 
@@ -1387,6 +1495,18 @@ uvc_error_t uvc_stream_start(
     /* A VS interface uses isochronous transfers iff it has multiple altsettings.
      * (UVC 1.5: 2.4.3. VideoStreaming Interface) */
     isochronous = interface->num_altsetting > 1;
+
+    strmh->got_bytes = strmh->meta_got_bytes = 0;
+    strmh->mjpeg_standard_fid_valid = strmh->mjpeg_standard_drop = 0;
+    strmh->sony_bulk_mjpeg_fragments = 0;
+    if (!isochronous && strmh->frame_format == UVC_FRAME_FORMAT_MJPEG) {
+        struct libusb_device_descriptor usb_desc;
+        if (libusb_get_device_descriptor(strmh->devh->dev->usb_dev, &usb_desc) == UVC_SUCCESS)
+            strmh->sony_bulk_mjpeg_fragments = _uvc_use_sony_bulk_mjpeg_fragments(
+                usb_desc.idVendor, isochronous, strmh->frame_format,
+                frame_desc->wWidth, frame_desc->wHeight,
+                libusb_get_device_speed(strmh->devh->dev->usb_dev) == LIBUSB_SPEED_HIGH);
+    }
 
     if (isochronous) {
         /* For isochronous streaming, we choose an appropriate altsetting for the endpoint

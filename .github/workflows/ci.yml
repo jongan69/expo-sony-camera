@@ -78,6 +78,7 @@ jobs:
           java-version: 17
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: python3 scripts/test-uvc-native-replay.py
+      - run: python3 scripts/test-uvc-native-replay.py --fixture-size 1920x1080
       # Compile candidate library from source only; never copy or publish this AAR.
       - run: bash ./gradlew --no-daemon :libuvccamera:assembleRelease
         working-directory: third_party/UVCAndroid

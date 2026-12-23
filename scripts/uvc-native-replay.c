@@ -31,6 +31,7 @@ typedef struct { uint8_t bInterfaceNumber,bFormatIndex,bFrameIndex; uint32_t dwM
 typedef struct { uint8_t bInterfaceNumber; } mock_interface_t;
 typedef struct {
     int frame_format, fid, running;
+    uint8_t sony_bulk_mjpeg_fragments, mjpeg_standard_fid_valid, mjpeg_standard_drop;
     mock_interface_t *stream_if;
     uint32_t pts,last_scr;
     size_t got_bytes,meta_got_bytes;
@@ -64,9 +65,12 @@ static uvc_stream_handle_t stream;
 static void reset(size_t size) {
     memset(&stream,0,sizeof stream);
     stream.devh=&device; stream.stream_if=&iface; stream.frame_format=UVC_FRAME_FORMAT_MJPEG;
-    stream.outbuf=buffer; stream.meta_outbuf=meta;
+    stream.outbuf=buffer; stream.meta_outbuf=meta; stream.sony_bulk_mjpeg_fragments=1;
     stream.cur_ctrl.dwMaxVideoFrameSize=(uint32_t)size;
     published_size=published_count=0;
+}
+static void reset_standard(size_t size) {
+    reset(size);stream.sony_bulk_mjpeg_fragments=0;
 }
 static void start_frame(const uint8_t *jpeg,size_t count,uint8_t flags) {
     uint8_t *transfer=malloc(count+2);
@@ -163,6 +167,88 @@ int main(int argc,char **argv) {
     uint8_t non_mjpeg[]={2,UVC_STREAM_EOH|UVC_STREAM_EOF,0x11,0x22};
     _uvc_process_payload(&stream,non_mjpeg,sizeof non_mjpeg);
     positive("non-MJPEG EOF behavior remains unchanged",published_count==1 && published_size==2 && published[0]==0x11 && published[1]==0x22);
+    positive("explicit Sony bulk 720p USB2 selector only",
+        _uvc_use_sony_bulk_mjpeg_fragments(0x054c,0,UVC_FRAME_FORMAT_MJPEG,1280,720,1) &&
+        !_uvc_use_sony_bulk_mjpeg_fragments(0x054c,1,UVC_FRAME_FORMAT_MJPEG,1280,720,1) &&
+        !_uvc_use_sony_bulk_mjpeg_fragments(0x054c,0,UVC_FRAME_FORMAT_MJPEG,1280,720,0) &&
+        !_uvc_use_sony_bulk_mjpeg_fragments(0x054c,0,UVC_FRAME_FORMAT_MJPEG,1920,1080,1) &&
+        !_uvc_use_sony_bulk_mjpeg_fragments(0x0100,0,UVC_FRAME_FORMAT_MJPEG,1280,720,1));
+
+    reset_standard(size+32);
+    size_t split=(size_t)size/2;
+    start_frame(jpeg,split,UVC_STREAM_EOH);
+    positive("standard first payload is held until EOF",published_count==0);
+    start_frame(jpeg+split,size-split,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("standard two payload headers removed with exact JPEG",exact(jpeg,size));
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("duplicate same FID after EOF never republishes",published_count==1);
+    published_count=0;
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF|UVC_STREAM_FID);
+    positive("next standard FID publishes exact following frame",exact(jpeg,size));
+
+    reset_standard(size+32);
+    start_frame(jpeg,1,UVC_STREAM_EOH);
+    start_frame(jpeg+1,size-1,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("standard SOI can span separate proper payloads",exact(jpeg,size));
+
+    reset_standard(size+32);
+    start_frame(jpeg,split,UVC_STREAM_EOH);
+    start_frame(jpeg+split,size-split,UVC_STREAM_EOH|UVC_STREAM_ERR|UVC_STREAM_EOF);
+    positive("standard ERR drops current entire frame",published_count==0);
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF|UVC_STREAM_FID);
+    positive("next FID recovers after stream error",exact(jpeg,size));
+
+    reset_standard(size+32);
+    start_frame(jpeg,split,UVC_STREAM_EOH);
+    uint8_t bad_header[]={2,UVC_STREAM_EOH|UVC_STREAM_PTS};
+    _uvc_process_payload(&stream,bad_header,sizeof bad_header);
+    start_frame(jpeg+split,size-split,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("malformed optional PTS never publishes corrupted frame",published_count==0);
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF|UVC_STREAM_FID);
+    positive("new FID recovers after malformed header",exact(jpeg,size));
+
+    reset_standard(size+32);
+    start_frame(jpeg,size-2,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("standard EOF without JPEG EOI is rejected",published_count==0);
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF|UVC_STREAM_FID);
+    positive("next FID recovers after truncated EOF",exact(jpeg,size));
+
+    reset_standard(size+32);
+    start_frame(jpeg,split,UVC_STREAM_EOH);
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF|UVC_STREAM_FID);
+    positive("FID change discards old incomplete sample",exact(jpeg,size));
+
+    reset_standard(size+32);
+    uint8_t *timestamped=malloc(split+12);assert(timestamped);
+    const uint8_t timestamps[]={12,UVC_STREAM_EOH|UVC_STREAM_PTS|UVC_STREAM_SCR,
+        0x01,0x02,0x03,0xfe,0x04,0x05,0x06,0xff,0x01,0x00};
+    memcpy(timestamped,timestamps,12);memcpy(timestamped+12,jpeg,split);
+    _uvc_process_payload(&stream,timestamped,split+12);free(timestamped);
+    positive("standard optional PTS/SCR read safely at full 32-bit range",
+        stream.pts==UINT32_C(0xfe030201) && stream.last_scr==UINT32_C(0xff060504));
+    start_frame(jpeg+split,size-split,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("timestamp headers never enter standard JPEG",exact(jpeg,size));
+    reset_standard(size+32);
+    for (size_t pos=0;pos<(size_t)size;) {
+        size_t len=(size_t)size-pos;
+        if(len>16382)len=16382;
+        uint8_t flags=UVC_STREAM_EOH;
+        if(pos+len==(size_t)size)flags|=UVC_STREAM_EOF;
+        start_frame(jpeg+pos,len,flags);pos+=len;
+    }
+    positive("standard negotiated 16KiB payloads each have their own header",exact(jpeg,size));
+
+    reset_standard(size+32);
+    start_frame(jpeg,split,UVC_STREAM_EOH);
+    _uvc_standard_mjpeg_transfer_lost(&stream);
+    start_frame(jpeg+split,size-split,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("transport loss drops partial standard frame",published_count==0);
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF|UVC_STREAM_FID);
+    positive("standard frame recovery after transport loss",exact(jpeg,size));
+
+    reset_standard(size-2);
+    start_frame(jpeg,size,UVC_STREAM_EOH|UVC_STREAM_EOF);
+    positive("standard payload overflow never truncates and publishes",published_count==0 && stream.got_bytes==0);
     free(jpeg);free(buffer);free(published);free(meta);
     printf("SUMMARY failed=%d\n",failed);
     return failed?1:0;
