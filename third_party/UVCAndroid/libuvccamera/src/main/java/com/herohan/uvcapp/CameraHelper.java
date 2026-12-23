@@ -27,6 +27,7 @@ import com.serenegiant.uvccamera.BuildConfig;
 import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class CameraHelper implements ICameraHelper {
     private static final boolean DEBUG = BuildConfig.DEBUG;
@@ -36,6 +37,8 @@ public class CameraHelper implements ICameraHelper {
 
     private HandlerThread mAsyncHandlerThread;
     private Handler mAsyncHandler;
+    private final CameraReleaseGate mReleaseGate = new CameraReleaseGate();
+    private static final long RELEASE_TIMEOUT_MS = 10_000L;
 
     private Handler mMainHandler = new Handler(Looper.getMainLooper());
 
@@ -63,6 +66,7 @@ public class CameraHelper implements ICameraHelper {
 
     @Override
     public void setStateCallback(StateCallback callback) {
+        if (mReleaseGate.isRequested()) return;
         if (callback != null) {
             mCallbackWrapper = new StateCallbackWrapper(callback);
             registerCallback();
@@ -86,14 +90,20 @@ public class CameraHelper implements ICameraHelper {
     }
 
     private boolean isDetached(UsbDevice usbDevice) {
-        return mDetachedDeviceMap.containsKey(usbDevice);
+        synchronized (mDetachedDeviceMap) {
+            return mDetachedDeviceMap.containsKey(usbDevice);
+        }
+    }
+
+    private boolean postIfOpen(Runnable command) {
+        return mReleaseGate.enqueueIfOpen(() -> mAsyncHandler.post(command));
     }
 
     @Override
     public void selectDevice(final UsbDevice device) {
         if (DEBUG)
             Log.d(TAG, "selectDevice:device=" + (device != null ? device.getDeviceName() : null) + " " + this);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && !isDetached(device)) {
                 mUsbDevice = device;
                 try {
@@ -147,7 +157,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void setPreviewSize(final Size size) {
         if (DEBUG) Log.d(TAG, "setPreviewSize:" + size);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     mService.setPreviewSize(mUsbDevice, size);
@@ -185,7 +195,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void addSurface(final Object surface, final boolean isRecordable) {
         if (DEBUG) Log.d(TAG, "addSurface:surface=" + surface + ",isRecordable=" + isRecordable);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             Object sur = fetchSurface(surface);
             if (sur != null) {
                 if (mService != null && mUsbDevice != null) {
@@ -202,7 +212,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void removeSurface(final Object surface) {
         if (DEBUG) Log.d(TAG, "removeSurface:surface=" + surface);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             Object sur = fetchSurface(surface);
             if (sur != null) {
                 if (mService != null && mUsbDevice != null) {
@@ -219,7 +229,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void setButtonCallback(IButtonCallback callback) {
         if (DEBUG) Log.d(TAG, "setButtonCallback:" + callback);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     mService.setButtonCallback(mUsbDevice, callback);
@@ -233,7 +243,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void setFrameCallback(IFrameCallback callback, int pixelFormat) {
         if (DEBUG) Log.d(TAG, "setFrameCallback:" + pixelFormat);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     mService.setFrameCallback(mUsbDevice, callback, pixelFormat);
@@ -257,7 +267,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void openCamera(UVCParam param) {
         if (DEBUG) Log.d(TAG, "openCamera: " + this);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null && !isDetached(mUsbDevice)) {
                 try {
                     if (!mService.isCameraOpened(mUsbDevice)) {
@@ -278,7 +288,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void closeCamera() {
         if (DEBUG) Log.d(TAG, "closeCamera: " + this);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     if (mService.isCameraOpened(mUsbDevice)) {
@@ -296,7 +306,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void startPreview() {
         if (DEBUG) Log.d(TAG, "startPreview: " + this);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     mService.startPreview(mUsbDevice);
@@ -310,7 +320,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void stopPreview() {
         if (DEBUG) Log.d(TAG, "stopPreview: " + this);
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     mService.stopPreview(mUsbDevice);
@@ -337,7 +347,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void takePicture(ImageCapture.OutputFileOptions options, ImageCapture.OnImageCaptureCallback callback) {
         if (DEBUG) Log.d(TAG, "takePicture");
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     mService.takePicture(mUsbDevice, options, callback);
@@ -372,7 +382,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void startRecording(VideoCapture.OutputFileOptions options, VideoCapture.OnVideoCaptureCallback callback) {
         if (DEBUG) Log.d(TAG, "startRecording");
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (mService != null && mUsbDevice != null) {
                 try {
                     mService.startRecording(mUsbDevice, options, callback);
@@ -386,7 +396,7 @@ public class CameraHelper implements ICameraHelper {
     @Override
     public void stopRecording() {
         if (DEBUG) Log.d(TAG, "stopRecording:");
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (isRecording()) {
                 if (mService != null && mUsbDevice != null) {
                     try {
@@ -412,52 +422,70 @@ public class CameraHelper implements ICameraHelper {
         return false;
     }
 
+    /** Receives a terminal Java teardown result on the main thread, once per registration. */
+    public interface ReleaseCallback {
+        void onReleased(CameraReleaseResult result);
+    }
+
     @Override
     public void release() {
-        if (DEBUG) Log.d(TAG, "release: " + this);
-        mAsyncHandler.post(() -> {
-            if (mService != null) {
-                try {
-                    if (mUsbDevice != null) {
-                        mService.releaseCamera(mUsbDevice);
-                    }
-                    mService.release();
-                } catch (final Exception e) {
-                    if (DEBUG) Log.e(TAG, "release:", e);
-                }
+        requestRelease(false, null);
+    }
 
-                mCallbackWrapper = null;
-                mService = null;
-            }
-
-            mUsbDevice = null;
-//            Watchdog.getInstance().removeThread(mAsyncHandler);
-            mAsyncHandlerThread.quitSafely();
-            mDetachedDeviceMap.clear();
-        });
+    /**
+     * Non-blocking, idempotent release of this helper. No new worker commands are
+     * accepted after the first request. A COMPLETE receipt is delivered only after
+     * both release operations return and the helper command worker exits. Timeout
+     * or any cleanup failure is terminal and must not authorize another USB open.
+     */
+    public void releaseWithCompletion(ReleaseCallback callback) {
+        if (callback == null) throw new NullPointerException("release callback");
+        requestRelease(false, callback);
     }
 
     @Override
     public void releaseAll() {
-        if (DEBUG) Log.d(TAG, "releaseAll: " + this);
-        mAsyncHandler.post(() -> {
-            if (mService != null) {
-                try {
-                    mService.releaseAllCamera();
-                    mService.release();
-                } catch (final Exception e) {
-                    if (DEBUG) Log.e(TAG, "release:", e);
-                }
+        requestRelease(true, null);
+    }
 
-                mCallbackWrapper = null;
-                mService = null;
-            }
+    private void requestRelease(boolean all, ReleaseCallback callback) {
+        // The first request owns the release flavor; repeated selected-release
+        // callbacks observe the same terminal receipt, never a duplicate cleanup.
+        CameraReleaseGate.Listener listener = callback == null ? null :
+            result -> mMainHandler.post(() -> callback.onReleased(result));
+        if (!mReleaseGate.request(listener)) return;
+        AtomicReference<CameraReleaseResult> cleanup = new AtomicReference<>();
+        boolean accepted;
+        try { accepted = mAsyncHandler.post(() -> cleanup.set(performRelease(all))); }
+        catch (RuntimeException rejected) { accepted = false; }
+        if (!accepted) {
+            mReleaseGate.finish(CameraReleaseResult.WORKER_REJECTED);
+            return;
+        }
+        Thread waiter = new Thread(() -> mReleaseGate.finish(CameraReleaseGate.awaitWorker(
+            mAsyncHandlerThread, cleanup, RELEASE_TIMEOUT_MS)), "Camera-release-receipt");
+        try { waiter.start(); }
+        catch (RuntimeException unavailable) { mReleaseGate.finish(CameraReleaseResult.CLEANUP_FAILED); }
+    }
 
-            mUsbDevice = null;
-//            Watchdog.getInstance().removeThread(mAsyncHandler);
-            mAsyncHandlerThread.quitSafely();
-            mDetachedDeviceMap.clear();
-        });
+    private CameraReleaseResult performRelease(boolean all) {
+        boolean ok = true;
+        ICameraConnection service = mService;
+        if (service != null) {
+            // A camera cleanup exception must not skip USB monitor/service cleanup.
+            ok = CameraReleaseGate.cleanupBoth(() -> {
+                if (all) service.releaseAllCamera();
+                else if (mUsbDevice != null) service.releaseCamera(mUsbDevice);
+            }, service::release, (stage, failure) -> {
+                if (DEBUG) Log.e(TAG, stage, failure);
+            });
+        } else ok = false;
+        mCallbackWrapper = null;
+        mService = null;
+        mUsbDevice = null;
+        synchronized (mDetachedDeviceMap) { mDetachedDeviceMap.clear(); }
+        if (!mAsyncHandlerThread.quitSafely()) ok = false;
+        return ok ? CameraReleaseResult.COMPLETE : CameraReleaseResult.CLEANUP_FAILED;
     }
 
     /**
@@ -479,7 +507,7 @@ public class CameraHelper implements ICameraHelper {
     public void setPreviewConfig(CameraPreviewConfig config) {
         if (DEBUG) Log.d(TAG, "setCameraPreviewConfig:");
         mCameraPreviewConfig = config;
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (isCameraOpened()) {
                 if (mService != null && mUsbDevice != null) {
                     try {
@@ -511,7 +539,7 @@ public class CameraHelper implements ICameraHelper {
     public void setImageCaptureConfig(ImageCaptureConfig config) {
         if (DEBUG) Log.d(TAG, "setImageCaptureConfig:");
         mImageCaptureConfig = config;
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (isCameraOpened()) {
                 if (mService != null && mUsbDevice != null) {
                     try {
@@ -543,7 +571,7 @@ public class CameraHelper implements ICameraHelper {
     public void setVideoCaptureConfig(VideoCaptureConfig config) {
         if (DEBUG) Log.d(TAG, "setVideoCaptureConfig:");
         mVideoCaptureConfig = config;
-        mAsyncHandler.post(() -> {
+        postIfOpen(() -> {
             if (isCameraOpened()) {
                 if (mService != null && mUsbDevice != null) {
                     try {
@@ -558,7 +586,7 @@ public class CameraHelper implements ICameraHelper {
 
     public void registerCallback() {
         if (DEBUG) Log.d(TAG, "registerCallback:");
-        if (mService != null) {
+        if (!mReleaseGate.isRequested() && mService != null) {
             try {
                 mService.register(mCallbackWrapper);
             } catch (final Exception e) {
@@ -591,31 +619,31 @@ public class CameraHelper implements ICameraHelper {
             synchronized (mDetachedDeviceMap) {
                 mDetachedDeviceMap.remove(device);
             }
-            mMainHandler.post(() -> mCallback.onAttach(device));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onAttach(device); });
         }
 
         @Override
         public void onDeviceOpen(UsbDevice device, boolean isFirstOpen) {
             if (DEBUG) Log.d(TAG, "onDeviceOpen:");
-            mMainHandler.post(() -> mCallback.onDeviceOpen(device, isFirstOpen));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onDeviceOpen(device, isFirstOpen); });
         }
 
         @Override
         public void onCameraOpen(UsbDevice device) {
             if (DEBUG) Log.d(TAG, "onCameraOpen:");
-            mMainHandler.post(() -> mCallback.onCameraOpen(device));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onCameraOpen(device); });
         }
 
         @Override
         public void onCameraClose(UsbDevice device) {
             if (DEBUG) Log.d(TAG, "onCameraClose:");
-            mMainHandler.post(() -> mCallback.onCameraClose(device));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onCameraClose(device); });
         }
 
         @Override
         public void onDeviceClose(UsbDevice device) {
             if (DEBUG) Log.d(TAG, "onDeviceClose:");
-            mMainHandler.post(() -> mCallback.onDeviceClose(device));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onDeviceClose(device); });
         }
 
         @Override
@@ -624,19 +652,19 @@ public class CameraHelper implements ICameraHelper {
             synchronized (mDetachedDeviceMap) {
                 mDetachedDeviceMap.put(device, null);
             }
-            mMainHandler.post(() -> mCallback.onDetach(device));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onDetach(device); });
         }
 
         @Override
         public void onCancel(UsbDevice device) {
             if (DEBUG) Log.d(TAG, "onCancel:");
-            mMainHandler.post(() -> mCallback.onCancel(device));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onCancel(device); });
         }
 
         @Override
         public void onError(UsbDevice device, CameraException e) {
             if (DEBUG) Log.d(TAG, "onError:");
-            mMainHandler.post(() -> mCallback.onError(device, e));
+            mMainHandler.post(() -> { if (!mReleaseGate.isRequested()) mCallback.onError(device, e); });
         }
     }
 }

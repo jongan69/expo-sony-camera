@@ -77,8 +77,34 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: python3 scripts/test-uvc-release-gate.py
       - run: python3 scripts/test-uvc-native-replay.py
       - run: python3 scripts/test-uvc-native-replay.py --fixture-size 1920x1080
+      - name: Locate existing SDK manager
+        run: |
+          if command -v sdkmanager >/dev/null; then
+            sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+          elif [ -x /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager ]; then
+            /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+          else
+            echo "SDK manager not exposed; Gradle may provision existing licensed runner SDK. Native build still required."
+          fi
       # Compile candidate library from source only; never copy or publish this AAR.
       - run: bash ./gradlew --no-daemon :libuvccamera:assembleRelease
         working-directory: third_party/UVCAndroid
+      - name: Verify candidate ABI and teardown classes (never upload/install)
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, pathlib, zipfile
+          aar = pathlib.Path("third_party/UVCAndroid/libuvccamera/build/outputs/aar/libuvccamera-release.aar")
+          required = {"armeabi-v7a", "arm64-v8a", "x86", "x86_64"}
+          with zipfile.ZipFile(aar) as z:
+              abis = {p.split("/")[1] for p in z.namelist() if p.startswith("jni/") and p.endswith(".so")}
+              with zipfile.ZipFile(io.BytesIO(z.read("classes.jar"))) as classes:
+                  for name in ("CameraHelper", "CameraHelper$ReleaseCallback", "CameraReleaseGate", "CameraReleaseResult"):
+                      assert "com/herohan/uvcapp/" + name + ".class" in classes.namelist(), name
+          assert required <= abis, abis
+          print("Candidate AAR SHA-256:", hashlib.sha256(aar.read_bytes()).hexdigest())
+          print("Candidate native ABIs:", sorted(abis))
+          print("Candidate teardown classes present; not shipped or installed.")
+          PY
