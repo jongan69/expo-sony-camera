@@ -784,15 +784,21 @@ uvc_error_t uvc_probe_stream_ctrl(
         uvc_device_handle_t *devh,
         uvc_stream_ctrl_t *ctrl) {
     uvc_stream_ctrl_t required_ctrl = *ctrl;
+    uvc_stream_ctrl_t negotiated_ctrl = *ctrl;
+    uvc_error_t ret = uvc_query_stream_ctrl(devh, &negotiated_ctrl, 1, UVC_SET_CUR);
+    if (ret != UVC_SUCCESS)
+        return ret;
 
-    uvc_query_stream_ctrl(devh, ctrl, 1, UVC_SET_CUR);
-    uvc_query_stream_ctrl(devh, ctrl, 1, UVC_GET_CUR);
+    ret = uvc_query_stream_ctrl(devh, &negotiated_ctrl, 1, UVC_GET_CUR);
+    if (ret != UVC_SUCCESS)
+        return ret;
 
-    if (!_uvc_stream_params_negotiated(&required_ctrl, ctrl)) {
+    if (!_uvc_stream_params_negotiated(&required_ctrl, &negotiated_ctrl)) {
         UVC_DEBUG("Unable to negotiate streaming format");
         return UVC_ERROR_INVALID_MODE;
     }
 
+    *ctrl = negotiated_ctrl;
     return UVC_SUCCESS;
 }
 
@@ -893,7 +899,19 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
      * 0xdeadbeefdeadface(8), ??(16)
      */
 
+    /* A transfer may end on the first byte of SOI. Keep only that byte
+     * until the next transfer confirms D8; otherwise resume normal scanning. */
     if (strmh->frame_format == UVC_FRAME_FORMAT_MJPEG &&
+        strmh->got_bytes == 1 && strmh->outbuf[0] == 0xff) {
+        if (payload[0] != 0xd8)
+            strmh->got_bytes = strmh->meta_got_bytes = 0;
+    }
+
+    if (strmh->frame_format == UVC_FRAME_FORMAT_MJPEG &&
+        strmh->got_bytes == 1 && strmh->outbuf[0] == 0xff && payload[0] == 0xd8) {
+        header_len = 0;
+        data_len = payload_len;
+    } else if (strmh->frame_format == UVC_FRAME_FORMAT_MJPEG &&
         strmh->got_bytes >= 2 && strmh->outbuf[0] == 0xff && strmh->outbuf[1] == 0xd8) {
         /* Android split a single Sony bulk payload after its UVC header. */
         header_len = 0;
@@ -905,8 +923,16 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
         size_t limit = payload_len < 64 ? payload_len : 64;
         while (soi + 1 < limit && !(payload[soi] == 0xff && payload[soi + 1] == 0xd8))
             soi++;
-        if (soi + 1 >= limit)
+        if (soi + 1 >= limit) {
+            /* Only retain a possible marker at the actual transfer boundary,
+             * not the arbitrary end of the bounded SOI search window. */
+            if (payload_len == limit && payload[limit - 1] == 0xff &&
+                strmh->cur_ctrl.dwMaxVideoFrameSize >= 2) {
+                strmh->outbuf[0] = 0xff;
+                strmh->got_bytes = 1;
+            }
             return;
+        }
         header_len = soi;
         data_len = payload_len - header_len;
     } else if (!strmh->devh->is_isight &&
@@ -1015,10 +1041,14 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
             }
         }
 
-        if ((strmh->frame_format != UVC_FRAME_FORMAT_MJPEG &&
-             (header_info & UVC_STREAM_EOF)) ||
-            strmh->got_bytes == strmh->cur_ctrl.dwMaxVideoFrameSize) {
-            /* The EOF bit is set, so publish the complete frame */
+        if (strmh->frame_format == UVC_FRAME_FORMAT_MJPEG) {
+            /* An MJPEG frame is publishable only when its EOI was seen above.
+             * At the size cap discard a truncated frame instead of publishing
+             * invalid data, and allow the next SOI to start afresh. */
+            if (strmh->got_bytes == strmh->cur_ctrl.dwMaxVideoFrameSize)
+                strmh->got_bytes = strmh->meta_got_bytes = 0;
+        } else if ((header_info & UVC_STREAM_EOF) ||
+                   strmh->got_bytes == strmh->cur_ctrl.dwMaxVideoFrameSize) {
             _uvc_swap_buffers(strmh);
         }
     }
