@@ -64,3 +64,4 @@ jobs:
         working-directory: example
       - run: npm run typecheck
         working-directory: example
+      - run: npm run test:fingerprint
