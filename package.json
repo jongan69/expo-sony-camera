@@ -34,7 +34,8 @@
     "open:ios": "node internal/module_scripts/open-ios.js",
     "open:android": "node internal/module_scripts/open-android.js",
     "build:uvc-aar": "bash scripts/build-uvc-aar.sh",
-    "verify:uvc-artifacts": "bash scripts/verify-uvc-artifacts.sh"
+    "verify:uvc-artifacts": "bash scripts/verify-uvc-artifacts.sh",
+    "test:fingerprint": "node internal/module_scripts/test-fingerprint-compat.js"
   },
   "keywords": [
     "react-native",
@@ -101,27 +102,48 @@
   "dependencies": {},
   "devDependencies": {
     "@babel/core": "^7.26.0",
+    "@react-native/jest-preset": "0.86.3",
     "@types/jest": "^29.2.1",
     "@types/react": "~19.2.2",
+    "babel-jest": "29.7.0",
     "babel-preset-expo": "~57.0.4",
     "eslint": "~9.39.4",
     "eslint-config-universe": "^15.0.3",
     "expo": "^57.0.7",
     "jest": "^29.7.0",
-    "jest-expo": "~57.0.2",
     "prettier": "^3.0.0",
     "react-native": "0.86.3",
     "typescript": "^5.9.2"
   },
   "jest": {
-    "preset": "jest-expo",
+    "preset": "@react-native/jest-preset",
     "roots": [
       "<rootDir>/src"
-    ]
+    ],
+    "transform": {
+      "^.+\\.[jt]sx?$": [
+        "babel-jest",
+        {
+          "presets": [
+            "babel-preset-expo"
+          ],
+          "babelrc": false,
+          "configFile": false
+        }
+      ]
+    },
+    "moduleNameMapper": {
+      "^expo$": "<rootDir>/internal/module_scripts/test-expo-bridge.js"
+    }
   },
   "peerDependencies": {
     "expo": "*",
     "react": "*",
     "react-native": "*"
+  },
+  "overrides": {
+    "@expo/fingerprint": {
+      "minimatch": "11.0.27"
+    }
   }
 }
