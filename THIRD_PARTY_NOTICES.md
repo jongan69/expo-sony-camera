@@ -28,3 +28,7 @@ scripts/build-uvc-aar.sh and scripts/verify-uvc-artifacts.sh.
 android/libs/UVCAndroid-sony-bulk-patched-arm64-certified.aar is the exact binary that
 passed the 2026-07-29 physical test. android/libs/UVCAndroid-sony-bulk-patched.aar is
 the reproducible multi-ABI package artifact produced from the vendored source.
+
+The [UVC provenance and security qualification inventory](docs/uvc-vendor-provenance.md)
+records exact parent and local component trees, declared versions, known notice gaps,
+and the unfulfilled security and physical hardware release gates.
