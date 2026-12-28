@@ -29,6 +29,15 @@ documented as a roadmap adapter, not a supported `0.1.x` transport.
 Support is capability-driven. A camera model name alone is not treated as proof of
 protocol support, and a successful package build is not hardware certification.
 
+**Building a commercial camera-connected mobile app?** If your team needs help with
+an Expo native-module integration, Android USB/UVC preview, Sony remote capture,
+or a compatibility investigation, you can [contact Jonathan Gan about paid engineering
+work](mailto:jongan.engineering@outlook.com?subject=Camera%20integration%20inquiry). Include your camera model and firmware, host
+phone/OS, Expo version, target transport, and the intended workflow. Scope and
+hardware validation are agreed before implementation. The library remains MIT;
+no paid support is required for using it. For public bugs or documentation issues,
+use the [GitHub issue tracker](https://github.com/jongan69/expo-sony-camera/issues).
+
 ## What works today
 
 | Capability                      | Android USB PTP2              | Android ScalarWebAPI                                     | iOS wired PTP2                       |
