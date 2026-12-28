@@ -368,6 +368,8 @@ class SonyCameraCoreSession implements CameraCorePluginSession {
         case 'focus': {
           if (!this.native.focusAt) return unsupported(command);
           if (
+            !Number.isFinite(command.point.x) ||
+            !Number.isFinite(command.point.y) ||
             command.point.x < 0 ||
             command.point.x > 1 ||
             command.point.y < 0 ||
@@ -392,9 +394,9 @@ class SonyCameraCoreSession implements CameraCorePluginSession {
           return { ok: true, commandType: command.type, focus: { status: result.status } };
         }
         case 'capture_photo':
-          return this.capture(command, false);
+          return await this.capture(command, false);
         case 'capture_preview_frame':
-          return this.capture(command, true);
+          return await this.capture(command, true);
         case 'get_diagnostics': {
           const diagnostics = this.native.getDiagnostics();
           return {
@@ -498,7 +500,15 @@ class SonyCameraCoreSession implements CameraCorePluginSession {
       correlationId: operationId ?? this.sessionId,
       payload,
     };
-    for (const listener of this.listeners) listener(event);
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Consumer callbacks are observers, not part of the native operation.
+        // Do not report a completed shutter as failed (inviting a duplicate retry).
+        console.warn('Sony Camera Core event listener failed.');
+      }
+    }
   }
 }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Camera Core returns normalized command failures and emits failure events for asynchronous native capture errors.
+- Reject non-finite normalized focus coordinates before invoking the native bridge.
+- Isolate application event callbacks so an observer exception cannot turn a completed capture into a failed command.
+
 ## 0.2.1
 
 ### Added
