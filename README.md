@@ -92,13 +92,13 @@ Create a development build after installing because this package contains native
 ## Example
 
 The [`example/`](./example) directory is a small Expo app that exercises connection,
-live view, and still capture. From the repository root:
+live view, and still capture. To run it on Android, start in the repository root with a connected device or emulator.
 
 ```bash
-npm install
+npm ci
 npm run build
 cd example
-npm install
+npm ci
 npx expo run:android
 ```
 
@@ -175,13 +175,35 @@ and falls back to the fixed Wi-Fi Direct addresses `192.168.122.1` and `192.168.
 
 ## Development
 
+Use Node.js 22 and npm. The package and example each have a lockfile. Run the
+following from the repository root to check both dependency trees.
+
 ```bash
-npm install
-npm run lint
+npm ci
+npm run sync-version:check
 npm run build
+npm run lint
+npm run format:check
 npm test
+npm --prefix example ci
+npm --prefix example run typecheck
+npm run test:fingerprint
 npm pack --dry-run
 ```
+
+The package tests check build and test process failures as well as the
+JavaScript API. The fingerprint regression check requires both installs.
+The packaging command lists the files that would ship without publishing.
+
+For the Android codec tests, install JDK 17 and configure the Android SDK.
+From the repository root, run the Gradle wrapper in the example project.
+
+```bash
+cd example/android
+./gradlew --no-daemon :expo-sony-camera:testDebugUnitTest
+```
+
+On Windows, use `gradlew.bat` in place of `./gradlew`.
 
 The Android unit tests cover the PTP container and JPEG codec. Sustained live view,
 capture, reconnect, camera power-off, cable removal, and permission recovery require
