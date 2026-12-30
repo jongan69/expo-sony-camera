@@ -20,4 +20,6 @@ if (SUBTARGETS.includes(args[0])) {
 }
 
 const result = spawnSyncWithAutoShell('jest', args, { stdio: 'inherit' });
-process.exit(result.status ?? 0);
+if (result.error) console.error(result.error.message);
+if (result.signal) console.error(`jest terminated by ${result.signal}`);
+process.exit(result.status ?? 1);

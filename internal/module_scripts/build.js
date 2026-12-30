@@ -20,4 +20,6 @@ if (SUBTARGETS.includes(target)) {
 }
 
 const result = spawnSyncWithAutoShell('tsc', tscArgs, { stdio: 'inherit' });
-process.exit(result.status ?? 0);
+if (result.error) console.error(result.error.message);
+if (result.signal) console.error(`tsc terminated by ${result.signal}`);
+process.exit(result.status ?? 1);

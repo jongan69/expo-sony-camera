@@ -25,7 +25,7 @@
     "clean": "node internal/module_scripts/clean.js",
     "lint": "eslint src/",
     "format:check": "prettier --check src example app.plugin.js",
-    "test": "node internal/module_scripts/test.js",
+    "test": "node --test internal/module_scripts/exit-status.test.js && node internal/module_scripts/test.js",
     "test:watch": "node internal/module_scripts/test.js --watch",
     "sync-version": "node internal/module_scripts/sync-version.js",
     "sync-version:check": "node internal/module_scripts/sync-version.js --check",
